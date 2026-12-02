@@ -2,15 +2,15 @@
 
 use std::path::PathBuf;
 
-use laravel::model::{create, update};
+use laravel::model::create;
 use serde_json::{Map, Value};
 
 use crate::collection::{File, MediaCollection, MediaCollections};
 use crate::config::{self, MediaLibraryConfig};
-use crate::conversion::Conversions;
 use crate::errors::FileCannotBeAdded;
-use crate::events::{self, ConversionHasBeenCompleted, ConversionWillStart, MediaHasBeenAdded};
+use crate::events::{self, MediaHasBeenAdded};
 use crate::has_media::HasMedia;
+use crate::manipulator;
 use crate::media::Media;
 use crate::registry;
 use crate::support;
@@ -36,7 +36,6 @@ pub struct FileAdder {
     model_type: &'static str,
     model_id: i64,
     collections: MediaCollections,
-    conversions: fn(&Media) -> Conversions,
     source: Source,
     preserve_original: bool,
     media_name: String,
@@ -44,6 +43,7 @@ pub struct FileAdder {
     custom_properties: Map<String, Value>,
     order: Option<i64>,
     conversions_disk: Option<String>,
+    responsive_images: bool,
 }
 
 impl FileAdder {
@@ -60,7 +60,6 @@ impl FileAdder {
             model_type: M::media_morph_type(),
             model_id: model.media_key(),
             collections: M::media_collections(),
-            conversions: crate::has_media::conversions_for::<M>,
             media_name: support::file_stem(&file_name).to_owned(),
             file_name,
             source,
@@ -68,6 +67,7 @@ impl FileAdder {
             custom_properties: Map::new(),
             order: None,
             conversions_disk: None,
+            responsive_images: false,
         }
     }
 
@@ -103,6 +103,18 @@ impl FileAdder {
         self
     }
 
+    /// Generates responsive images of the original: `withResponsiveImages()`.
+    pub fn with_responsive_images(mut self) -> Self {
+        self.responsive_images = true;
+        self
+    }
+
+    /// Generates responsive images when `condition` holds: `withResponsiveImagesIf()`.
+    pub fn with_responsive_images_if(mut self, condition: bool) -> Self {
+        self.responsive_images = condition;
+        self
+    }
+
     /// Stores the conversions on another disk: `storingConversionsOnDisk`.
     pub fn storing_conversions_on_disk(mut self, disk: impl Into<String>) -> Self {
         self.conversions_disk = Some(disk.into());
@@ -127,13 +139,7 @@ impl FileAdder {
         let config = config::current();
 
         let sanitized = support::sanitize_file_name(&self.file_name, &config)?;
-        let stem = support::file_stem(&sanitized);
-        let extension = support::extension(&sanitized);
-        let file_name = if extension.is_empty() {
-            stem.to_owned()
-        } else {
-            format!("{stem}.{extension}")
-        };
+        let file_name = crate::generators::original_file_name(&sanitized);
 
         let (bytes, shown_path) = match &self.source {
             Source::Path(path) => {
@@ -222,7 +228,7 @@ impl FileAdder {
         })
         .await?;
 
-        let path = format!("{}/{file_name}", support::base_path(media.id, &config));
+        let path = format!("{}/{file_name}", crate::generators::media_dir(&media));
         if let Err(error) = laravel::storage::disk(&disk)?.put(&path, bytes.clone()).await {
             media.delete().await?;
             return Err(error);
@@ -237,7 +243,25 @@ impl FileAdder {
 
         events::dispatch(MediaHasBeenAdded { media: media.clone() }).await?;
 
-        let media = perform_conversions(media, &bytes, self.conversions).await?;
+        let responsive = self.responsive_images
+            || collection
+                .as_ref()
+                .is_some_and(|collection| collection.responsive_images);
+        let mut media = media;
+        if responsive
+            && manipulator::can_convert(&media)
+            && media
+                .mime_type
+                .as_deref()
+                .is_some_and(|mime| mime.starts_with("image/"))
+        {
+            if config.queue_conversions_by_default {
+                crate::jobs::dispatch_responsive_images(&media).await?;
+            } else {
+                media = manipulator::generate_original_responsive_images(media).await?;
+            }
+        }
+        let media = manipulator::create_derived_files(media, &[], false, false, false).await?;
 
         if let Some(limit) = collection
             .as_ref()
@@ -258,65 +282,6 @@ fn determine_disk(disk: &str, collection: Option<&MediaCollection>, config: &Med
     collection
         .and_then(|collection| collection.disk_name.clone())
         .unwrap_or_else(|| config.disk_name.clone())
-}
-
-/// `FileManipulator::createDerivedFiles`: performs the conversions of an image, right away.
-async fn perform_conversions(
-    mut media: Media,
-    original: &[u8],
-    conversions: fn(&Media) -> Conversions,
-) -> laravel::Result<Media> {
-    let is_image = media
-        .mime_type
-        .as_deref()
-        .is_some_and(|mime| mime.starts_with("image/") && mime != "image/svg+xml");
-    if !is_image {
-        return Ok(media);
-    }
-
-    let config = config::current();
-    let applicable: Vec<_> = conversions(&media)
-        .all()
-        .iter()
-        .filter(|conversion| conversion.should_be_performed_on(&media.collection_name))
-        .cloned()
-        .collect();
-    if applicable.is_empty() {
-        return Ok(media);
-    }
-
-    let conversions_disk = media.conversions_disk.clone().unwrap_or_else(|| media.disk.clone());
-    let disk = laravel::storage::disk(&conversions_disk)?;
-    let original_path = format!("{}/{}", support::base_path(media.id, &config), media.file_name);
-    let mut generated = media.get_generated_conversions();
-
-    for conversion in applicable {
-        events::dispatch(ConversionWillStart {
-            media: media.clone(),
-            conversion: conversion.clone(),
-            copied_original_file: original_path.clone(),
-        })
-        .await?;
-
-        let converted = conversion.perform(original, &media.file_name)?;
-        let path = format!(
-            "{}/conversions/{}",
-            support::base_path(media.id, &config),
-            conversion.conversion_file(&media.file_name)
-        );
-        disk.put(&path, converted).await?;
-        generated.insert(conversion.name().to_owned(), Value::Bool(true));
-
-        events::dispatch(ConversionHasBeenCompleted {
-            media: media.clone(),
-            conversion,
-        })
-        .await?;
-    }
-
-    let generated_conversions = Value::Object(generated);
-    update!(media { generated_conversions }).await?;
-    Ok(media)
 }
 
 /// `processMediaItem`'s collection size limit: keeps the newest `limit` media, this one

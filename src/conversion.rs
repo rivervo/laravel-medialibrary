@@ -7,10 +7,12 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 
+use serde::{Deserialize, Serialize};
+
 use crate::support;
 
 /// How an image is fitted into a width and height: spatie/image's `Fit` enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fit {
     /// Resized to fit within the size, keeping its aspect ratio.
     Contain,
@@ -25,7 +27,7 @@ pub enum Fit {
 }
 
 /// One step of a conversion, in the order they were added.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Manipulation {
     /// `width($width)`: resized to the width, keeping the aspect ratio.
     Width(u32),
@@ -48,7 +50,7 @@ pub enum Manipulation {
 /// ```ignore
 /// conversions.add_media_conversion("thumb").width(368).height(232).sharpen(10.0);
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Conversion {
     name: String,
     manipulations: Vec<Manipulation>,
@@ -57,6 +59,11 @@ pub struct Conversion {
     keep_original_image_format: bool,
     perform_on_collections: Vec<String>,
     queued: bool,
+    deferred: bool,
+    optimize: bool,
+    responsive_images: bool,
+    video_frame_second: f64,
+    pdf_page_number: u32,
 }
 
 impl Conversion {
@@ -70,7 +77,12 @@ impl Conversion {
             quality: None,
             keep_original_image_format: false,
             perform_on_collections: Vec::new(),
-            queued: true,
+            queued: crate::config::current().queue_conversions_by_default,
+            deferred: false,
+            optimize: true,
+            responsive_images: false,
+            video_frame_second: 0.0,
+            pdf_page_number: 1,
         }
     }
 
@@ -152,16 +164,85 @@ impl Conversion {
         self
     }
 
-    /// Marks the conversion as queued: `queued()`. 0.1 performs every conversion right away.
+    /// Performs the conversion on the queue: `queued()`.
     pub fn queued(&mut self) -> &mut Self {
         self.queued = true;
+        self.deferred = false;
         self
     }
 
-    /// Marks the conversion as not queued: `nonQueued()`.
+    /// Performs the conversion right away: `nonQueued()`.
     pub fn non_queued(&mut self) -> &mut Self {
         self.queued = false;
+        self.deferred = false;
         self
+    }
+
+    /// Performs the conversion after the response is sent, in a background task: `deferred()`.
+    pub fn deferred(&mut self) -> &mut Self {
+        self.deferred = true;
+        self.queued = false;
+        self
+    }
+
+    /// Doesn't run the image optimizers on the result: `nonOptimized()`.
+    pub fn non_optimized(&mut self) -> &mut Self {
+        self.optimize = false;
+        self
+    }
+
+    /// Also generates responsive images of the result: `withResponsiveImages()`.
+    pub fn with_responsive_images(&mut self) -> &mut Self {
+        self.responsive_images = true;
+        self
+    }
+
+    /// The second of a video to take the thumbnail from: `extractVideoFrameAtSecond()`.
+    pub fn extract_video_frame_at_second(&mut self, seconds: f64) -> &mut Self {
+        self.video_frame_second = seconds;
+        self
+    }
+
+    /// The page of a PDF to take the thumbnail from: `pdfPageNumber()`.
+    pub fn pdf_page_number(&mut self, page: u32) -> &mut Self {
+        self.pdf_page_number = page.max(1);
+        self
+    }
+
+    /// Whether the conversion runs after the response: `shouldBeDeferred`.
+    #[must_use]
+    pub fn should_be_deferred(&self) -> bool {
+        self.deferred
+    }
+
+    /// Whether the optimizers run on the result.
+    #[must_use]
+    pub fn should_be_optimized(&self) -> bool {
+        self.optimize
+    }
+
+    /// Whether responsive images of the result are generated: `shouldGenerateResponsiveImages`.
+    #[must_use]
+    pub fn should_generate_responsive_images(&self) -> bool {
+        self.responsive_images
+    }
+
+    /// The video second of the thumbnail: `getExtractVideoFrameAtSecond`.
+    #[must_use]
+    pub fn video_frame_second(&self) -> f64 {
+        self.video_frame_second
+    }
+
+    /// The PDF page of the thumbnail: `getPdfPageNumber`.
+    #[must_use]
+    pub fn get_pdf_page_number(&self) -> u32 {
+        self.pdf_page_number
+    }
+
+    /// The JPEG quality, when set.
+    #[must_use]
+    pub fn get_quality(&self) -> Option<u8> {
+        self.quality
     }
 
     /// Whether the conversion is marked as queued: `shouldBeQueued`.

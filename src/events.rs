@@ -23,6 +23,13 @@ pub struct CollectionHasBeenCleared<M> {
     pub collection_name: String,
 }
 
+/// The original's responsive images were generated: `ResponsiveImagesGeneratedEvent`.
+#[derive(Debug, Clone, Event)]
+pub struct ResponsiveImagesGenerated {
+    /// The media.
+    pub media: Media,
+}
+
 /// A conversion is about to run: `ConversionWillStartEvent`.
 #[derive(Debug, Clone, Event)]
 pub struct ConversionWillStart {

@@ -11,13 +11,18 @@
 - [Retrieving media](#retrieving-media)
 - [Collections](#collections)
 - [Conversions](#conversions)
+- [Queued and deferred conversions](#queued-and-deferred-conversions)
+- [Responsive images](#responsive-images)
+- [Video and PDF thumbnails](#video-and-pdf-thumbnails)
 - [Custom properties](#custom-properties)
 - [Deleting media](#deleting-media)
+- [Downloads](#downloads)
+- [Commands](#commands)
+- [Custom paths, names and URLs](#custom-paths-names-and-urls)
 - [Events](#events)
 - [Configuration](#configuration)
 - [Testing](#testing)
 - [Differences from PHP](#differences-from-php)
-- [Not yet ported (planned for 0.2)](#not-yet-ported-planned-for-02)
 - [License](#license)
 
 ## Installation
@@ -70,6 +75,8 @@ post.add_media_from_string("some text").to_media_collection("notes").await?;    
 post.add_media_from_bytes(bytes, "report.pdf").to_media_collection("reports").await?;
 post.add_media_from_base64(&data, &["image/png"])?.to_media_collection("images").await?;
 post.add_media_from_url("https://example.com/photo.jpg", &[]).await?.to_media_collection("images").await?;
+post.add_media_from_upload(&form.photo).to_media_collection("images").await?;               // addMediaFromRequest
+post.add_media_from_disk("imports/photo.jpg", Some("s3")).await?.to_media_collection("images").await?;
 ```
 
 Options before `to_media_collection`:
@@ -161,6 +168,41 @@ impl HasMedia for Post {
 
 Conversions are stored next to the original, as `{id}/conversions/{file name}-{conversion}.{extension}`, on the conversions disk, and recorded in `generated_conversions`.
 
+## Queued and deferred conversions
+
+As in PHP, conversions run on the queue unless `queue_conversions_by_default` (`QUEUE_CONVERSIONS_BY_DEFAULT`) is `false`. Choose per conversion:
+
+```rust
+conversions.add_media_conversion("thumb").width(368).non_queued(); // right away, while adding the file
+conversions.add_media_conversion("large").width(1200).queued();    // a PerformConversions job
+conversions.add_media_conversion("social").width(600).deferred();  // after the response, in a background task
+```
+
+The job runs on `queue_connection_name` (`QUEUE_CONNECTION`) and `queue_name` (`MEDIA_QUEUE`), and only after the database transaction commits, as the framework dispatches jobs. With the `sync` connection, queued conversions run right away.
+
+Conversions are optimized with the binaries of `image_optimizers` that are installed (jpegoptim, pngquant, optipng, svgo, gifsicle, cwebp, avifenc, with PHP's arguments); `non_optimized()` skips them.
+
+## Responsive images
+
+Generate responsive images of the original with `with_responsive_images()` on the file adder or the collection, and of a conversion with `with_responsive_images()` on the conversion:
+
+```rust
+post.add_media("/tmp/photo.jpg").with_responsive_images().to_media_collection("images").await?;
+
+let srcset = media.get_srcset("").await?;            // "…/photo___media_library_original_1200_800.jpg 1200w, … 32w"
+let urls = media.get_responsive_image_urls("thumb").await?;
+```
+
+The widths are PHP's `FileSizeOptimizedWidthCalculator` (each about 70% of the previous file size), the files are `{name}___{conversion}_{width}_{height}.{ext}` in `{id}/responsive-images/`, and a blurred 32-pixel placeholder SVG is added to the `srcset` (`use_tiny_placeholders`).
+
+## Video and PDF thumbnails
+
+Conversions of videos take a frame with `ffmpeg` (`FFMPEG_PATH`, `FFPROBE_PATH`), and conversions of PDFs a page with Ghostscript (`GHOSTSCRIPT_PATH`, `gs` by default), as spatie/pdf-to-image does:
+
+```rust
+conversions.add_media_conversion("thumb").width(368).extract_video_frame_at_second(5.0).pdf_page_number(1);
+```
+
 ## Custom properties
 
 ```rust
@@ -182,12 +224,55 @@ post.delete_all_media().await?;              // before deleting the post
 
 Deleting media removes its directory, conversions included, as PHP's media observer does.
 
+## Downloads
+
+```rust
+media.to_response("").await?          // download, as $media->toResponse()
+media.to_inline_response("thumb").await? // show a conversion in the browser
+media.get_temporary_url(None, "").await? // temporary_url_default_lifetime minutes (5)
+
+MediaStream::create("files.zip").add_media(post.get_media("downloads").await?).to_response().await?
+```
+
+In a ZIP, repeated names get ` (1)`, ` (2)`… and a `zip_filename_prefix` custom property is put in front, as in PHP.
+
+## Commands
+
+```shell
+laravel media-library:regenerate [model-type] [--ids=1,2] [--only=thumb] [--only-missing] [--with-responsive-images] [--queue-all] [--starting-from-id=10] [-X]
+laravel media-library:clean [model-type] [collection] [disk] [--dry-run] [--delete-orphaned] [--skip-conversions] [--rate-limit=10]
+laravel media-library:clear [model-type] [collection]
+```
+
+`clean` removes conversion files no conversion makes any more and media directories without a media row; `--delete-orphaned` also deletes media whose model is gone.
+
+## Custom paths, names and URLs
+
+Swap the path generator, file namer and URL generator, as the `path_generator`, `custom_path_generators`, `file_namer` and `url_generator` settings do:
+
+```rust
+use laravel_medialibrary::{Media, MediaLibraryServiceProvider, PathGenerator};
+
+struct ByCollection;
+
+impl PathGenerator for ByCollection {
+    fn get_path(&self, media: &Media) -> String {
+        format!("{}/{}/", media.collection_name, media.id)
+    }
+}
+
+MediaLibraryServiceProvider::new().path_generator(ByCollection)
+```
+
+`version_urls` adds `?v={updated_at}` to URLs, so browsers fetch a file again after it changes.
+
 ## Events
 
 The package dispatches PHP's events:
 
 - `MediaHasBeenAdded`, after a file is stored;
 - `ConversionWillStart` and `ConversionHasBeenCompleted`, around each conversion;
+- `ResponsiveImagesGenerated`, after the original's responsive images;
 - `CollectionHasBeenCleared<M>`, after `clear_media_collection`.
 
 ```rust
@@ -212,6 +297,15 @@ The settings are those of `config/media-library.php` that 0.1 uses:
 | `disallowed_extensions` | PHP's list (`php`, `phtml`, `phar`, `cgi`, `asp`, `jsp`...) | |
 | `allowed_extensions` | any | |
 | `prefix` | none | `MEDIA_PREFIX` |
+| `queue_connection_name` | the default connection | `QUEUE_CONNECTION` |
+| `queue_name` | the default queue | `MEDIA_QUEUE` |
+| `queue_conversions_by_default` | `true` | `QUEUE_CONVERSIONS_BY_DEFAULT` |
+| `image_optimizers` | PHP's binaries and arguments | |
+| `ffmpeg_path`, `ffprobe_path` | `/usr/bin/ffmpeg`, `/usr/bin/ffprobe` | `FFMPEG_PATH`, `FFPROBE_PATH` |
+| `ghostscript_path` | `gs` | `GHOSTSCRIPT_PATH` |
+| `use_tiny_placeholders` | `true` | |
+| `version_urls` | `false` | |
+| `temporary_url_default_lifetime` | 5 minutes | `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` |
 
 Change them in your application's `with_config` callback:
 
@@ -244,19 +338,13 @@ cargo test --all-features
 
 ## Differences from PHP
 
-- **Conversions run right away**, when the file is added. PHP queues them by default (`queue_conversions_by_default`); `queued()` and `non_queued()` are kept on `Conversion` but have no effect in 0.1.
 - **Images are converted with the `image` crate**, not GD or Imagick, so results can differ slightly in quality and size.
 - **Collections and conversions are registered by associated functions**, `register_media_collections` and `register_media_conversions`, as PHP's methods without `$this`.
 - **Deleting a model doesn't delete its media by itself**; call `delete_all_media()` first, since Laravel Rust has no `deleting` model hook for a package to attach to.
+- **Queued conversions wait for the transaction to commit** always, as the framework dispatches jobs; `queue_conversions_after_database_commit` isn't a setting.
+- **PDF thumbnails use the Ghostscript binary** directly, and **SVG thumbnails** aren't made, since they need Imagick.
+- **Temporary uploads** (`TemporaryUpload`, `syncFromMediaLibraryRequest`) belong to Media Library Pro, which isn't open source, and aren't ported.
 - **MIME types come from the file's contents** (the `infer` crate), then its extension, rather than PHP's `finfo`.
-
-## Not yet ported (planned for 0.2)
-
-- **Queued conversions**, through the framework's queue, and `regenerate` commands (`media-library:regenerate`, `clean`, `clear`).
-- **Responsive images**, **image optimizers** (external binaries), and **video and PDF thumbnails**.
-- **Downloads and ZIP streaming** (`MediaStream`), **temporary URLs**, and **temporary uploads**.
-- **Adding from requests** (`addMediaFromRequest`), from another disk (`addMediaFromDisk`), and copying or moving media between models.
-- **Custom path generators, URL generators and file namers**, and `version_urls`.
 
 ## License
 

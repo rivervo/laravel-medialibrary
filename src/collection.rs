@@ -44,6 +44,7 @@ pub struct MediaCollection {
     pub(crate) collection_size_limit: Option<usize>,
     pub(crate) fallback_urls: BTreeMap<String, String>,
     pub(crate) fallback_paths: BTreeMap<String, String>,
+    pub(crate) responsive_images: bool,
 }
 
 impl fmt::Debug for MediaCollection {
@@ -70,6 +71,7 @@ impl MediaCollection {
             collection_size_limit: None,
             fallback_urls: BTreeMap::new(),
             fallback_paths: BTreeMap::new(),
+            responsive_images: false,
         }
     }
 
@@ -105,6 +107,18 @@ impl MediaCollection {
     /// Keeps only the latest `count` files: `onlyKeepLatest`.
     pub fn only_keep_latest(&mut self, count: usize) -> &mut Self {
         self.collection_size_limit = Some(count.max(1));
+        self
+    }
+
+    /// Generates responsive images of the collection's images: `withResponsiveImages()`.
+    pub fn with_responsive_images(&mut self) -> &mut Self {
+        self.responsive_images = true;
+        self
+    }
+
+    /// Generates responsive images when `condition` holds: `withResponsiveImagesIf()`.
+    pub fn with_responsive_images_if(&mut self, condition: bool) -> &mut Self {
+        self.responsive_images = condition;
         self
     }
 

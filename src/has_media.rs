@@ -75,6 +75,47 @@ pub trait HasMedia: Model<Key = i64> {
         FileAdder::new::<Self>(self, Source::Bytes(bytes.into(), file_name.to_owned())).using_file_name(file_name)
     }
 
+    /// Adds an uploaded file: `addMediaFromRequest('avatar')`, with the upload from your
+    /// validated input. Its name is the name the browser sent.
+    fn add_media_from_upload(&self, upload: &laravel::http::UploadedFile) -> FileAdder {
+        FileAdder::new::<Self>(self, Source::Path(upload.path().to_path_buf()))
+            .using_name(crate::support::file_stem(upload.client_name()).to_owned())
+            .using_file_name(upload.client_name())
+            .preserving_original()
+    }
+
+    /// Adds a file from a disk: `addMediaFromDisk($key, $disk)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be read: `File \`{key}\` does not exist`.
+    fn add_media_from_disk(
+        &self,
+        key: &str,
+        disk: Option<&str>,
+    ) -> impl Future<Output = laravel::Result<FileAdder>> + Send
+    where
+        Self: Sync,
+    {
+        let key = key.to_owned();
+        let disk = disk.map(str::to_owned);
+        async move {
+            let storage = match &disk {
+                Some(disk) => laravel::storage::disk(disk)?,
+                None => laravel::storage::disk(&crate::config::current().disk_name)?,
+            };
+            let bytes = storage
+                .get(&key)
+                .await
+                .map_err(|_| FileCannotBeAdded::FileDoesNotExist(key.clone()))?;
+            let file_name = key.rsplit('/').next().unwrap_or(&key).to_owned();
+            Ok(
+                FileAdder::new::<Self>(self, Source::Bytes(bytes.to_vec(), file_name.clone()))
+                    .using_file_name(&file_name),
+            )
+        }
+    }
+
     /// Adds a file from base64 data, or a `data:` URI: `addMediaFromBase64`. With
     /// `allowed_mime_types`, other types are refused.
     ///

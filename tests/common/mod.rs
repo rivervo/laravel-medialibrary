@@ -39,11 +39,16 @@ impl HasMedia for Post {
 }
 
 pub fn configure() -> ApplicationBuilder {
+    configure_with(MediaLibraryServiceProvider::new())
+}
+
+/// The test application with `provider`, which gets the `Post` model.
+pub fn configure_with(provider: MediaLibraryServiceProvider) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([("DATABASE_URL", "sqlite::memory:"), ("APP_URL", "https://example.test")])
-        .with_providers(|providers| {
-            providers.add(MediaLibraryServiceProvider::new().model::<Post>());
+        .with_providers(move |providers| {
+            providers.add(provider.model::<Post>());
         })
         .with_migrations(laravel::db::migrations!("tests/database/migrations"))
         .refresh_database()

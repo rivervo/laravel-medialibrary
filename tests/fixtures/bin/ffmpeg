@@ -1,0 +1,5 @@
+#!/bin/sh
+# A stand-in for ffmpeg: copies a fixture frame to the output path, the last argument.
+for last; do :; done
+cp "$(dirname "$0")/../frame.png" "$last"
+echo "$@" >> "$(dirname "$0")/../ffmpeg-args.txt"

@@ -1,0 +1,6 @@
+#!/bin/sh
+# A stand-in for Ghostscript: writes the fixture frame to -sOutputFile=.
+for arg; do
+  case "$arg" in -sOutputFile=*) cp "$(dirname "$0")/../frame.png" "${arg#-sOutputFile=}";; esac
+done
+echo "$@" >> "$(dirname "$0")/../gs-args.txt"

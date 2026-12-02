@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::config;
 use crate::conversion::Conversion;
+use crate::generators;
 use crate::registry;
 use crate::support;
 
@@ -43,12 +44,6 @@ pub struct Media {
 }
 
 impl Media {
-    /// The directory of the file on its disk: `DefaultPathGenerator::getPath`, without the
-    /// trailing slash.
-    fn base_path(&self) -> String {
-        support::base_path(self.id, &config::current())
-    }
-
     /// The conversion named `conversion`, from the conversions the owner's model registers.
     ///
     /// # Errors
@@ -62,7 +57,7 @@ impl Media {
     }
 
     /// The disk a conversion is on: the conversions disk, or the file's disk.
-    fn conversion_disk(&self) -> &str {
+    pub(crate) fn conversion_disk(&self) -> &str {
         self.conversions_disk.as_deref().unwrap_or(&self.disk)
     }
 
@@ -74,10 +69,10 @@ impl Media {
     /// Fails for a conversion the owner's model doesn't register.
     pub fn get_path_relative_to_root(&self, conversion: &str) -> laravel::Result<String> {
         if conversion.is_empty() {
-            return Ok(format!("{}/{}", self.base_path(), self.file_name));
+            return Ok(format!("{}/{}", generators::media_dir(self), self.file_name));
         }
-        let file = self.conversion(conversion)?.conversion_file(&self.file_name);
-        Ok(format!("{}/conversions/{file}", self.base_path()))
+        let file = generators::conversion_file(&self.conversion(conversion)?, &self.file_name);
+        Ok(format!("{}/{file}", generators::conversions_dir(self)))
     }
 
     /// The absolute path of the file, or of a conversion, on a local disk: `getPath`. On other
@@ -111,7 +106,225 @@ impl Media {
         } else {
             self.conversion_disk().to_owned()
         };
-        laravel::storage::disk(&disk)?.url(&relative).await
+        let url = match generators::custom_url(self, &relative) {
+            Some(url) => url,
+            None => laravel::storage::disk(&disk)?.url(&relative).await?,
+        };
+        Ok(self.versioned(url))
+    }
+
+    /// `?v={updated_at}` when `version_urls` is on.
+    fn versioned(&self, url: String) -> String {
+        if !config::current().version_urls {
+            return url;
+        }
+        match &self.updated_at {
+            Some(updated_at) => format!("{url}?v={}", updated_at.as_second()),
+            None => url,
+        }
+    }
+
+    /// A URL that works until `expiration`, `temporary_url_default_lifetime` minutes from now by
+    /// default: `getTemporaryUrl($expiration, $conversionName)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the disk can't make temporary URLs, or for an unknown conversion.
+    pub async fn get_temporary_url(
+        &self,
+        expiration: Option<std::time::Duration>,
+        conversion: &str,
+    ) -> laravel::Result<String> {
+        let relative = self.get_path_relative_to_root(conversion)?;
+        let disk = if conversion.is_empty() {
+            self.disk.clone()
+        } else {
+            self.conversion_disk().to_owned()
+        };
+        let lifetime = expiration
+            .unwrap_or_else(|| std::time::Duration::from_secs(config::current().temporary_url_default_lifetime * 60));
+        laravel::storage::disk(&disk)?.temporary_url(&relative, lifetime).await
+    }
+
+    /// The responsive images of the original, or of a conversion, as `(file name, width,
+    /// height)`: what `responsiveImages()` lists.
+    #[must_use]
+    pub fn responsive_images_for(&self, conversion: &str) -> Vec<(String, u32, u32)> {
+        let generated_for = if conversion.is_empty() {
+            "media_library_original"
+        } else {
+            conversion
+        };
+        self.responsive_images[generated_for]["urls"]
+            .as_array()
+            .map(|urls| {
+                urls.iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(|file| {
+                        responsive_properties(file)
+                            .filter(|(name, _, _)| name == generated_for)
+                            .map(|(_, width, height)| (file.to_owned(), width, height))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether responsive images were generated: `hasResponsiveImages($conversionName)`.
+    #[must_use]
+    pub fn has_responsive_images(&self, conversion: &str) -> bool {
+        !self.responsive_images_for(conversion).is_empty()
+    }
+
+    /// The URLs of the responsive images: `getResponsiveImageUrls($conversionName)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the disk has no public URL.
+    pub async fn get_responsive_image_urls(&self, conversion: &str) -> laravel::Result<Vec<String>> {
+        let disk = if conversion.is_empty() {
+            self.disk.clone()
+        } else {
+            self.conversion_disk().to_owned()
+        };
+        let directory = generators::responsive_dir(self);
+        let mut urls = Vec::new();
+        for (file, _, _) in self.responsive_images_for(conversion) {
+            let relative = format!("{directory}/{file}");
+            let url = match generators::custom_url(self, &relative) {
+                Some(url) => url,
+                None => laravel::storage::disk(&disk)?.url(&relative).await?,
+            };
+            urls.push(self.versioned(url));
+        }
+        Ok(urls)
+    }
+
+    /// The `srcset` of the responsive images, with the blurred placeholder as `32w` when there is
+    /// one: `getSrcset($conversionName)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the disk has no public URL.
+    pub async fn get_srcset(&self, conversion: &str) -> laravel::Result<String> {
+        let widths: Vec<u32> = self
+            .responsive_images_for(conversion)
+            .iter()
+            .map(|(_, width, _)| *width)
+            .collect();
+        let urls = self.get_responsive_image_urls(conversion).await?;
+        let mut srcset: Vec<String> = urls
+            .iter()
+            .zip(widths)
+            .map(|(url, width)| format!("{url} {width}w"))
+            .collect();
+        let generated_for = if conversion.is_empty() {
+            "media_library_original"
+        } else {
+            conversion
+        };
+        if config::current().use_tiny_placeholders
+            && let Some(svg) = self.responsive_images[generated_for]["base64svg"].as_str()
+        {
+            srcset.push(format!("{svg} 32w"));
+        }
+        Ok(srcset.join(", "))
+    }
+
+    /// A response that downloads the file, or a conversion: `toResponse($request, $conversion)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be read.
+    pub async fn to_response(&self, conversion: &str) -> laravel::Result<laravel::http::Response> {
+        self.build_response("attachment", conversion).await
+    }
+
+    /// A response that shows the file in the browser: `toInlineResponse($request, $conversion)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be read.
+    pub async fn to_inline_response(&self, conversion: &str) -> laravel::Result<laravel::http::Response> {
+        self.build_response("inline", conversion).await
+    }
+
+    async fn build_response(&self, disposition: &str, conversion: &str) -> laravel::Result<laravel::http::Response> {
+        use laravel::http::{IntoResponse, StatusCode};
+        use laravel::str::Str;
+
+        let relative = self.get_path_relative_to_root(conversion)?;
+        let disk_name = if conversion.is_empty() {
+            self.disk.clone()
+        } else {
+            self.conversion_disk().to_owned()
+        };
+        let bytes = laravel::storage::disk(&disk_name)?.get(&relative).await?.to_vec();
+        let mime = if conversion.is_empty() {
+            self.mime_type
+                .clone()
+                .unwrap_or_else(|| "application/octet-stream".to_owned())
+        } else {
+            support::mime_type(&bytes, &relative)
+        };
+        let filename = self.file_name.ascii().replace('"', "'");
+        let headers = [
+            ("cache-control", "must-revalidate, post-check=0, pre-check=0".to_owned()),
+            ("content-type", mime),
+            ("content-length", bytes.len().to_string()),
+            ("content-disposition", format!("{disposition}; filename=\"{filename}\"")),
+            ("pragma", "public".to_owned()),
+        ];
+        let mut response = (StatusCode::OK, bytes).into_response();
+        for (name, value) in headers {
+            if let Ok(value) = value.parse() {
+                response.headers_mut().insert(name, value);
+            }
+        }
+        Ok(response)
+    }
+
+    /// Copies the media to another model: `copy($model, $collectionName, $diskName, $fileName)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be read or added.
+    pub async fn copy<M: crate::has_media::HasMedia + Sync>(
+        &self,
+        model: &M,
+        collection: &str,
+        disk: &str,
+        file_name: &str,
+    ) -> laravel::Result<Media> {
+        let bytes = self.contents().await?;
+        let mut adder = model
+            .add_media_from_bytes(bytes, &self.file_name)
+            .using_name(self.name.clone())
+            .with_custom_properties(self.custom_properties.clone());
+        if let Some(order) = self.order_column {
+            adder = adder.set_order(order);
+        }
+        if !file_name.is_empty() {
+            adder = adder.using_file_name(file_name);
+        }
+        adder.to_media_collection_on_disk(collection, disk).await
+    }
+
+    /// Moves the media to another model, deleting this one: `move($model, ...)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be copied or this media deleted.
+    pub async fn move_to<M: crate::has_media::HasMedia + Sync>(
+        self,
+        model: &M,
+        collection: &str,
+        disk: &str,
+        file_name: &str,
+    ) -> laravel::Result<Media> {
+        let copy = self.copy(model, collection, disk, file_name).await?;
+        self.delete_with_files().await?;
+        Ok(copy)
     }
 
     /// The absolute URL: `getFullUrl($conversionName)`. The same as [`get_url`](Self::get_url),
@@ -245,17 +458,32 @@ impl Media {
     ///
     /// Fails when the files or the row can't be deleted.
     pub async fn delete_with_files(self) -> laravel::Result<()> {
-        let base = self.base_path();
-        let disk = laravel::storage::disk(&self.disk)?;
-        disk.delete_directory(&base).await?;
-        if self.conversion_disk() != self.disk {
-            laravel::storage::disk(self.conversion_disk())?
-                .delete_directory(&base)
-                .await?;
+        // `DefaultFileRemover`: the original's directory, and the conversions' and responsive
+        // images' directories on the conversions disk.
+        let base = generators::media_dir(&self);
+        laravel::storage::disk(&self.disk)?.delete_directory(&base).await?;
+        let conversions = laravel::storage::disk(self.conversion_disk())?;
+        for directory in [
+            base.clone(),
+            generators::conversions_dir(&self),
+            generators::responsive_dir(&self),
+        ] {
+            conversions.delete_directory(&directory).await?;
         }
         self.delete().await?;
         Ok(())
     }
+}
+
+/// The conversion, width and height of a responsive image's name, `{name}___{conversion}_{width}_{height}.{ext}`:
+/// `ResponsiveImage::generatedFor`, `width` and `height`.
+pub(crate) fn responsive_properties(file_name: &str) -> Option<(String, u32, u32)> {
+    let after = &file_name[file_name.rfind("___")? + 3..];
+    let properties = after.split('.').next()?;
+    let mut parts: Vec<&str> = properties.split('_').collect();
+    let height = parts.pop()?.parse().ok()?;
+    let width = parts.pop()?.parse().ok()?;
+    Some((parts.join("_"), width, height))
 }
 
 /// The root of a local disk, for absolute paths.

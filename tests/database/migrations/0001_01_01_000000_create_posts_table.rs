@@ -6,5 +6,12 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.id();
             table.string("title");
         })
+        .await?;
+
+    tx.schema()
+        .create("albums", |table| {
+            table.id();
+            table.string("title");
+        })
         .await
 }

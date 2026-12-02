@@ -8,8 +8,10 @@ use crate::has_media::HasMedia;
 use crate::media::Media;
 
 type ConversionsFn = fn(&Media) -> Conversions;
+type ExistsFn = fn(i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = laravel::Result<bool>> + Send>>;
 
 static REGISTRY: Mutex<Option<HashMap<&'static str, ConversionsFn>>> = Mutex::new(None);
+static OWNERS: Mutex<Option<HashMap<&'static str, ExistsFn>>> = Mutex::new(None);
 
 /// Registers `M`'s conversions under its morph type.
 pub(crate) fn register<M: HasMedia>() {
@@ -17,6 +19,27 @@ pub(crate) fn register<M: HasMedia>() {
     registry
         .get_or_insert_with(HashMap::new)
         .insert(M::media_morph_type(), crate::has_media::conversions_for::<M>);
+    OWNERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new)
+        .insert(M::media_morph_type(), |id| {
+            Box::pin(async move { laravel::model::__query::<M>().filter(M::META.key.eq(id)).exists().await })
+        });
+}
+
+/// Whether the media's owner still exists, for `media-library:clean --delete-orphaned`. A model
+/// type that isn't registered counts as existing, so its media are kept.
+pub(crate) async fn owner_exists(media: &Media) -> laravel::Result<bool> {
+    let exists = OWNERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|owners| owners.get(media.model_type.as_str()).copied());
+    match exists {
+        Some(exists) => exists(media.model_id).await,
+        None => Ok(true),
+    }
 }
 
 /// The conversions the owner of `media` registers for it.

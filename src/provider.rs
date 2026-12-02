@@ -4,6 +4,9 @@ use laravel::config::{Config, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
 
+use std::sync::Arc;
+
+use crate::generators::{FileNamer, Generators, PathGenerator, UrlGenerator};
 use crate::has_media::HasMedia;
 use crate::registry;
 
@@ -24,6 +27,7 @@ use crate::registry;
 pub struct MediaLibraryServiceProvider {
     models: Vec<fn()>,
     registers_migrations: bool,
+    generators: Generators,
 }
 
 impl Default for MediaLibraryServiceProvider {
@@ -31,6 +35,7 @@ impl Default for MediaLibraryServiceProvider {
         Self {
             models: Vec::new(),
             registers_migrations: true,
+            generators: Generators::default(),
         }
     }
 }
@@ -49,6 +54,36 @@ impl MediaLibraryServiceProvider {
         self
     }
 
+    /// Uses a path generator of your own: `path_generator`.
+    #[must_use]
+    pub fn path_generator(mut self, generator: impl PathGenerator) -> Self {
+        self.generators.path = Some(Arc::new(generator));
+        self
+    }
+
+    /// Uses a path generator of your own for one model's media: `custom_path_generators`.
+    #[must_use]
+    pub fn custom_path_generator<M: HasMedia>(mut self, generator: impl PathGenerator) -> Self {
+        self.generators
+            .custom_paths
+            .push((M::media_morph_type().to_owned(), Arc::new(generator)));
+        self
+    }
+
+    /// Uses a URL generator of your own: `url_generator`.
+    #[must_use]
+    pub fn url_generator(mut self, generator: impl UrlGenerator) -> Self {
+        self.generators.url = Some(Arc::new(generator));
+        self
+    }
+
+    /// Uses a file namer of your own: `file_namer`.
+    #[must_use]
+    pub fn file_namer(mut self, namer: impl FileNamer) -> Self {
+        self.generators.namer = Some(Arc::new(namer));
+        self
+    }
+
     /// Doesn't register the `media` migration, for an application that creates the table itself.
     #[must_use]
     pub fn ignore_migrations(mut self) -> Self {
@@ -60,6 +95,7 @@ impl MediaLibraryServiceProvider {
 impl ServiceProvider for MediaLibraryServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
+        config.section_mut::<crate::config::MediaLibraryConfig>().generators = self.generators.clone();
     }
 
     fn register(&self, app: &mut Registrar) {
