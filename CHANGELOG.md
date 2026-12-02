@@ -4,6 +4,12 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-02
+
+- `add_media_from_url` stops downloading once the file is bigger than `max_file_size`, so a huge or endless response can't fill the memory.
+- The configured `allowed_extensions` and `disallowed_extensions` are compared without case and without a leading dot, like PHP's `normalizeExtensions`.
+- A file's type is taken from its name only when its contents can't tell it, as with PHP's `finfo`: a `.jpg`, `.mp4` or `.pdf` whose contents are something else is no longer treated as an image, a video or a PDF.
+
 ## 0.2.0 — 2026-12-02
 
 - **Conversions are queued by default**, as in PHP (`queue_conversions_by_default`); `non_queued()`, `queued()` and `deferred()` choose per conversion. Set `QUEUE_CONVERSIONS_BY_DEFAULT=false` for 0.1's behaviour.

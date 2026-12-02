@@ -160,12 +160,29 @@ pub trait HasMedia: Model<Key = i64> {
                 return Err(FileCannotBeAdded::InvalidUrl(url).into());
             }
             let response = laravel::http::client::get(&url)
+                .stream()
                 .await
                 .map_err(|_| FileCannotBeAdded::UnreachableUrl(url.clone()))?;
             if !response.successful() {
                 return Err(FileCannotBeAdded::UnreachableUrl(url).into());
             }
-            let bytes = response.bytes().to_vec();
+            // The download stops once it's bigger than `max_file_size`, which `to_media_collection`
+            // would refuse anyway, so a huge or endless response can't fill the memory.
+            let max = crate::config::current().max_file_size;
+            let mut bytes = Vec::new();
+            let mut chunks = response.chunks();
+            while let Some(chunk) = futures_util::StreamExt::next(&mut chunks).await {
+                let chunk = chunk.map_err(|_| FileCannotBeAdded::UnreachableUrl(url.clone()))?;
+                bytes.extend_from_slice(&chunk);
+                if bytes.len() as u64 > max {
+                    return Err(FileCannotBeAdded::FileIsTooBig {
+                        path: url,
+                        size: format!("more than {}", crate::support::human_readable_size(max)),
+                        max: crate::support::human_readable_size(max),
+                    }
+                    .into());
+                }
+            }
             let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
             guard_mime_type(&bytes, "", &allowed)?;
 

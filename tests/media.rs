@@ -350,3 +350,43 @@ async fn custom_properties_can_be_changed(_app: Application) -> laravel::Result<
     assert_eq!(fresh.human_readable_size(), "1 B");
     Ok(())
 }
+
+fn with_small_max_file_size() -> Application {
+    common::configure()
+        .with_config(|config, _| {
+            config
+                .section_mut::<laravel_medialibrary::MediaLibraryConfig>()
+                .max_file_size = 1024;
+        })
+        .create()
+}
+
+#[laravel::test(app = with_small_max_file_size)]
+async fn downloads_bigger_than_the_maximum_file_size_are_refused(_app: Application) -> laravel::Result<()> {
+    storage::fake("public")?;
+    let _http = laravel::http::client::fake()
+        .with(
+            "example.test/small/*",
+            laravel::http::client::response().body(png(2, 2)),
+        )
+        .with(
+            "example.test/huge/*",
+            laravel::http::client::response().body(vec![b'a'; 64 * 1024]),
+        );
+    let post = post().await;
+
+    let media = post
+        .add_media_from_url("https://example.test/small/photo.png", &[])
+        .await?
+        .to_media_collection("default")
+        .await?;
+    assert_eq!(media.file_name, "photo.png");
+
+    let error = match post.add_media_from_url("https://example.test/huge/file.txt", &[]).await {
+        Ok(_) => panic!("a download over the maximum file size is refused"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("greater than the maximum allowed 1 KB"), "{error}");
+    assert_eq!(Media::query().count().await?, 1);
+    Ok(())
+}

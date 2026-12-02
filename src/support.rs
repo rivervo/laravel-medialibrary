@@ -17,11 +17,9 @@ pub(crate) fn sanitize_file_name(file_name: &str, config: &MediaLibraryConfig) -
         })
         .collect();
 
+    let disallowed = normalize_extensions(&config.disallowed_extensions);
     let extensions: Vec<String> = sanitized.to_lowercase().split('.').skip(1).map(str::to_owned).collect();
-    if let Some(offending) = extensions
-        .iter()
-        .find(|extension| config.disallowed_extensions.contains(extension))
-    {
+    if let Some(offending) = extensions.iter().find(|extension| disallowed.contains(extension)) {
         return Err(FileCannotBeAdded::FileNameNotAllowed {
             original: file_name.to_owned(),
             sanitized,
@@ -32,6 +30,7 @@ pub(crate) fn sanitize_file_name(file_name: &str, config: &MediaLibraryConfig) -
     if let Some(allowed) = &config.allowed_extensions
         && !allowed.is_empty()
     {
+        let allowed = normalize_extensions(allowed);
         let last = extension(&sanitized).to_lowercase();
         if !allowed.contains(&last) {
             return Err(FileCannotBeAdded::FileNameNotAllowed {
@@ -43,6 +42,15 @@ pub(crate) fn sanitize_file_name(file_name: &str, config: &MediaLibraryConfig) -
     }
 
     Ok(sanitized)
+}
+
+/// `normalizeExtensions`: configured extensions in lowercase, without a leading dot, so `PHP`
+/// and `.php` match as `php` does.
+fn normalize_extensions(extensions: &[String]) -> Vec<String> {
+    extensions
+        .iter()
+        .map(|extension| extension.trim_start_matches('.').to_lowercase())
+        .collect()
 }
 
 /// `\p{Cf}`, the invisible formatting characters PHP's `\p{C}` also removes.
@@ -91,12 +99,25 @@ pub fn human_readable_size(bytes: u64) -> String {
 
 /// `File::getMimeType`: from the file's contents, as PHP's `finfo`, falling back to the
 /// extension, then `text/plain` for text and `application/octet-stream`.
+///
+/// The extension is only trusted for types that can't be told from their contents. A name ending
+/// in `.jpg`, `.mp4` or `.pdf` whose contents aren't a JPEG, a video or a PDF doesn't make the
+/// file one, as with `finfo`, so it's neither accepted as one nor handed to the image, video or
+/// PDF tools.
 pub(crate) fn mime_type(contents: &[u8], file_name: &str) -> String {
     if let Some(kind) = infer::get(contents) {
         return kind.mime_type().to_owned();
     }
     if let Some(guess) = mime_guess::from_path(file_name).first() {
-        return guess.essence_str().to_owned();
+        let guess = guess.essence_str();
+        let recognizable = infer::is_mime_supported(guess)
+            || (guess.starts_with("image/") && guess != "image/svg+xml")
+            || guess.starts_with("video/")
+            || guess.starts_with("audio/")
+            || guess == "application/pdf";
+        if !recognizable {
+            return guess.to_owned();
+        }
     }
     if std::str::from_utf8(contents).is_ok() {
         return "text/plain".to_owned();
@@ -125,6 +146,48 @@ mod tests {
         assert_eq!(
             sanitize_file_name("shell.php.jpg", &config).unwrap_err().to_string(),
             "The file name `shell.php.jpg` was sanitized to `shell.php.jpg`. The extension `php` is not allowed because it poses a security risk."
+        );
+    }
+
+    #[test]
+    fn configured_extensions_are_normalized_like_php() {
+        let config = MediaLibraryConfig {
+            disallowed_extensions: vec!["PHP".to_owned(), ".Exe".to_owned()],
+            allowed_extensions: Some(vec![".JPG".to_owned()]),
+            ..MediaLibraryConfig::default()
+        };
+        assert!(sanitize_file_name("shell.php.jpg", &config).is_err());
+        assert!(sanitize_file_name("setup.exe.jpg", &config).is_err());
+        assert_eq!(sanitize_file_name("photo.jpg", &config).unwrap(), "photo.jpg");
+        assert!(sanitize_file_name("photo.png", &config).is_err());
+    }
+
+    #[test]
+    fn unrecognized_contents_do_not_take_their_type_from_the_extension() {
+        assert_eq!(
+            mime_type(b"#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1/a.ts\n", "clip.mp4"),
+            "text/plain"
+        );
+        // PostScript is told by its contents, as `finfo` does, so Ghostscript never sees it as a PDF.
+        assert_eq!(
+            mime_type(b"%!PS-Adobe-3.0\nshowpage\n", "doc.pdf"),
+            "application/postscript"
+        );
+        assert_eq!(mime_type(b"<html><script></script></html>", "photo.jpg"), "text/html");
+        assert_eq!(
+            mime_type(&[0xde, 0xad, 0xbe, 0xef], "song.mp3"),
+            "application/octet-stream"
+        );
+        // Types the contents can't tell still come from the extension.
+        assert_eq!(mime_type(b"a,b\n1,2\n", "data.csv"), "text/csv");
+        assert_eq!(
+            mime_type(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", "logo.svg"),
+            "image/svg+xml"
+        );
+        assert_eq!(mime_type(b"hello", "test.txt"), "text/plain");
+        assert_eq!(
+            mime_type(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a], "photo.jpg"),
+            "image/png"
         );
     }
 
