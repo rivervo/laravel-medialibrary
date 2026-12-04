@@ -92,6 +92,8 @@ impl MediaLibraryServiceProvider {
     }
 }
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 impl ServiceProvider for MediaLibraryServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
@@ -103,7 +105,7 @@ impl ServiceProvider for MediaLibraryServiceProvider {
             register();
         }
         if self.registers_migrations {
-            app.migrations().add(laravel::db::migrations!("database/migrations"));
+            app.migrations().add(migrations());
         }
         app.discover(env!("CARGO_CRATE_NAME"));
     }

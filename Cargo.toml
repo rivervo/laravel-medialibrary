@@ -1,6 +1,6 @@
 [package]
 name = "laravel-medialibrary"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -21,7 +21,7 @@ postgres = ["laravel-rust/database-postgres"]
 mysql = ["laravel-rust/database-mysql"]
 
 [dependencies]
-laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
 base64 = "0.23"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
@@ -34,7 +34,7 @@ uuid = { version = "1", features = ["v4"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-laravel-rust = { version = "0.1.4", default-features = false, features = ["database", "database-sqlite"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["database", "database-sqlite"] }
 
 [package.metadata.docs.rs]
 features = ["sqlite"]

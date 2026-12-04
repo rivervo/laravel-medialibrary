@@ -4,6 +4,11 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-04
+
+- Requires laravel-rust 0.2. Its `laravel::db::migrations!` macro is now declared at module level (`laravel::db::migrations!(fn migrations = "...");`), so applications on laravel-rust 0.1 stay on the previous release.
+- base64 0.23 (#1), infer 0.22 (#2), zip 9 (#4).
+
 ## 0.2.1 — 2026-12-02
 
 - `add_media_from_url` stops downloading once the file is bigger than `max_file_size`, so a huge or endless response can't fill the memory.

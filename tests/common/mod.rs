@@ -42,6 +42,8 @@ pub fn configure() -> ApplicationBuilder {
     configure_with(MediaLibraryServiceProvider::new())
 }
 
+laravel::db::migrations!(fn migrations = "tests/database/migrations");
+
 /// The test application with `provider`, which gets the `Post` model.
 pub fn configure_with(provider: MediaLibraryServiceProvider) -> ApplicationBuilder {
     Application::configure()
@@ -50,7 +52,7 @@ pub fn configure_with(provider: MediaLibraryServiceProvider) -> ApplicationBuild
         .with_providers(move |providers| {
             providers.add(provider.model::<Post>());
         })
-        .with_migrations(laravel::db::migrations!("tests/database/migrations"))
+        .with_migrations(migrations())
         .refresh_database()
 }
 
