@@ -1,8 +1,8 @@
 //! `create_media_table`: the PHP package's migration, with the same columns.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("media", |table| {
             table.id();
