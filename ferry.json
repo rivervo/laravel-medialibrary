@@ -1,0 +1,9 @@
+{
+  "ports": "spatie/laravel-medialibrary",
+  "parity": "partial",
+  "missing": [
+    "Deleting a model's media automatically when the model is deleted",
+    "SVG thumbnails",
+    "Rendering media as <img> HTML (img(), toHtml())"
+  ]
+}
