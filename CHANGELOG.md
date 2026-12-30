@@ -4,6 +4,10 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-30
+
+- Requires laravel-rust 0.7 (`laravel-rust = "0.7"`). No code changes. The new English inflection rules of 0.6 don't affect the table: the `Media` model names it explicitly (`#[model(table = "media")]`), so it stays PHP's `media`, and the crate has no `constrained()` foreign keys or resource routes. Applications on laravel-rust 0.5 keep using 0.6.x. Applications follow the [laravel-rust upgrade guide](https://github.com/laravel/rust-framework/blob/v0.7.0/docs/upgrade.md) (sections 0.6.0 and 0.7.0).
+
 ## 0.6.0 — 2026-12-24
 
 - Requires laravel-rust 0.5 (`laravel-rust = "0.5"`). No code changes: the crate uses none of the APIs 0.5 changed; see the [laravel-rust upgrade guide](https://github.com/laravel/rust-framework/blob/v0.5.0/docs/upgrade.md) for the application side.
